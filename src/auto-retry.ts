@@ -9,7 +9,7 @@ const PERMANENT_ERROR_PATTERNS = [
   // ffmpeg exits with a numeric code when it cannot read the file; a kill shows "(null)".
   /\bffmpeg failed \(\d+\)/i,
   /\binvalid data found\b/i,
-  /\b(?:api key|balance is too low|not configured|turned off|not loaded|auth_required)\b/i,
+  /\b(?:api key|balance is too low|not configured|turned off|not loaded|auth_required|sign in|codex login|not downloaded|no ai service is (?:ready|available))\b/i,
   /\b(?:too large|exceeds \d+\s*mb|must not be empty|empty result|too short|no audio)\b/i,
   /\b(?:microphone|permission denied|not supported|insecure|not found|already in use)\b/i,
 ];
