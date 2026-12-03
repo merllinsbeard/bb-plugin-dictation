@@ -79,6 +79,23 @@ describe("isRetryableVoiceError", () => {
     ).toBe(false);
   });
 
+  it("does not retry when automatic fallback ends on an unconfigured provider", () => {
+    // Banner text when Automatic fell through after a corrupt 535 KB mp4 on 2026-12-03.
+    expect(
+      isRetryableVoiceError(
+        "Voice input failed · Codex: Run `codex login` on the primary machine to sign in",
+      ),
+    ).toBe(false);
+    expect(
+      isRetryableVoiceError(
+        "Voice input failed · Local Whisper dictation: The local Whisper model is not downloaded yet.",
+      ),
+    ).toBe(false);
+    expect(
+      isRetryableVoiceError("Voice input failed · No AI service is ready"),
+    ).toBe(false);
+  });
+
   it("still retries ffmpeg when it was killed rather than rejecting the file", () => {
     expect(isRetryableVoiceError("Voice input failed · OpenRouter: ffmpeg failed (null): ")).toBe(true);
   });
