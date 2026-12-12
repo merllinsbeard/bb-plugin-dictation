@@ -104,6 +104,8 @@ The terms also go to the recognizer with every part of the recording: as `keyter
 
 If every editor fails, returns an implausible result or runs out of time, the plugin inserts the raw transcript for that part and logs a warning. Editing has no budget of its own: it gets whatever time transcription left of the 64 seconds. Text longer than 3,000 characters is edited in parallel parts, so a 30-minute recording is edited in about 5 seconds. Models that cannot turn reasoning off are retried once with minimal reasoning, and the plugin remembers them until restart.
 
+A caller can ask for the recognizer's own words for one request, whatever `editTranscripts` says: start the transcription `prompt` with the line `bb-dictation:verbatim`. The rest of the prompt is still passed to the recognizer as the preceding text. A plugin with its own text field can use this where the words must stay as spoken.
+
 ## How a recording is processed
 
 bb waits 70 seconds for a transcript, and the plugin keeps the whole call within a 64-second budget. It decodes the recording once to 16 kHz mono and detects pauses. Recordings up to 200 seconds go to the service unchanged. Longer recordings are cut near 180 seconds, preferring a pause between 150 and 210 seconds, and each part is encoded to 32 kbps Opus. OpenRouter transcribes up to ten parts at a time, Gemini four, ChatGPT three and local Whisper one.

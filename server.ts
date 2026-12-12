@@ -29,6 +29,17 @@ const DISPLAY_NAMES = {
   whisper: "Local Whisper dictation",
 };
 
+// A caller that wants the recognizer's own words, with no editing model, starts
+// the transcription prompt with this line. The rest stays the preceding context.
+const VERBATIM_LINE = "bb-dictation:verbatim";
+
+// The prompt arrives as a multipart form field, which turns "\n" into "\r\n".
+function readHint(hint: string | null) {
+  const [first, ...rest] = (hint ?? "").split(/\r?\n/);
+  if (first !== VERBATIM_LINE) return { verbatim: false, context: hint };
+  return { verbatim: true, context: rest.join("\n").trim() || null };
+}
+
 function formatPreview(text: string, maxChars = 120): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   if (singleLine.length <= maxChars) return singleLine;
@@ -127,7 +138,8 @@ export default function plugin(bb: BbPluginApi) {
         const current = await settings.get();
         const key = current.openrouterApiKey?.trim();
         const model = current.editModel.trim() || DEFAULT_EDIT_MODEL;
-        const edit = current.editTranscripts
+        const { verbatim, context } = readHint(opts.hint);
+        const edit = current.editTranscripts && !verbatim
           ? createEditor(
               {
                 lexicon: current.lexicon,
@@ -174,7 +186,7 @@ export default function plugin(bb: BbPluginApi) {
         try {
           return await transcribe(
             file,
-            { ...opts, terms: lexiconTerms(current.lexicon) },
+            { ...opts, hint: context, terms: lexiconTerms(current.lexicon) },
             engine,
             bb.log,
             edit,
