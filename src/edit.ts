@@ -1,8 +1,12 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
+import { fetchChatGpt } from "./ai/chatgpt-fetch.js";
+import { readCodexAuthCredentials } from "./ai/codex-auth.js";
 import type { Logger } from "./types.js";
 
 export const DEFAULT_EDIT_MODEL = "openai/gpt-6.1-terra";
+export const CODEX_EDIT_MODEL = "gpt-6.1-terra";
+const CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses";
 const CHUNK_CHARS = 3000;
 const MIN_REQUEST_MS = 1500;
 
@@ -148,6 +152,112 @@ export function openRouterBackend(key: string, model: string): EditBackend {
   };
 }
 
+function extractCodexCompletedText(event: Record<string, unknown>): string {
+  const response = event.response;
+  if (typeof response !== "object" || response === null) return "";
+  const output = (response as { output?: unknown }).output;
+  if (!Array.isArray(output)) return "";
+  const parts: string[] = [];
+  for (const item of output) {
+    if (typeof item !== "object" || item === null) continue;
+    const content = (item as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (
+        typeof block === "object" &&
+        block !== null &&
+        typeof (block as { text?: unknown }).text === "string"
+      ) {
+        parts.push((block as { text: string }).text);
+      }
+    }
+  }
+  return parts.join("");
+}
+
+function parseCodexSse(raw: string): string {
+  const deltas: string[] = [];
+  let completed = "";
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data: ")) continue;
+    const payload = trimmed.slice(6).trim();
+    if (!payload || payload === "[DONE]") continue;
+    let event: unknown;
+    try {
+      event = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    if (typeof event !== "object" || event === null) continue;
+    const record = event as Record<string, unknown>;
+    if (record.type === "response.output_text.delta" && typeof record.delta === "string") {
+      deltas.push(record.delta);
+    } else if (record.type === "response.completed") {
+      completed = extractCodexCompletedText(record);
+    } else if (record.type === "error" || record.type === "response.failed") {
+      const detail =
+        typeof record.error === "object" && record.error !== null && "message" in record.error
+          ? String((record.error as { message?: unknown }).message ?? "stream failed")
+          : "stream failed";
+      throw new Error(`Codex stream failed: ${detail}`);
+    }
+  }
+  const text = deltas.join("") || completed;
+  if (!text) throw new Error("response had no text");
+  return unwrap(text);
+}
+
+export function codexBackend(model = CODEX_EDIT_MODEL): EditBackend {
+  return {
+    name: `codex/${model}`,
+    async edit(system, chunk, signal) {
+      const auth = await readCodexAuthCredentials();
+      const response = await fetchChatGpt({
+        url: CODEX_RESPONSES_URL,
+        init: (cfHeaders) => {
+          const headers = new Headers(cfHeaders);
+          headers.set("Authorization", `Bearer ${auth.accessToken}`);
+          headers.set("chatgpt-account-id", auth.accountId);
+          headers.set("Content-Type", "application/json");
+          headers.set("originator", "codex_cli_rs");
+          headers.set("User-Agent", "codex_cli_rs/0.0.0");
+          headers.set("Accept", "text/event-stream");
+          if (auth.isFedrampAccount) {
+            headers.set("X-OpenAI-Fedramp", "true");
+          }
+          return {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              model,
+              instructions: system,
+              input: [{ role: "user", content: `<transcript>\n${chunk}\n</transcript>` }],
+              store: false,
+              stream: true,
+              reasoning: { effort: "low" },
+            }),
+            signal,
+          };
+        },
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        let detail = "";
+        try {
+          const parsed = JSON.parse(text) as { error?: { message?: unknown }; detail?: unknown };
+          const msg = parsed.error?.message ?? parsed.detail;
+          if (typeof msg === "string" && msg.trim()) detail = msg.trim().slice(0, 200);
+        } catch {
+          detail = text.trim().slice(0, 200);
+        }
+        throw new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+      }
+      return parseCodexSse(await response.text());
+    },
+  };
+}
+
 // Claude Code's own CLI, signed in with the user's subscription: the plugin
 // never reads its credentials. --system-prompt replaces Claude Code's default
 // prompt, so Haiku sees only the edit prompt; the other flags keep the run free
@@ -200,7 +310,13 @@ export function claudeBackend(command = "claude"): EditBackend {
         child.on("close", (code) => {
           if (code === 0) resolve(unwrap(stdout));
           else {
-            const detail = stderr.trim().split("\n").at(-1)?.slice(0, 200);
+            const detail = [
+              stdout.trim().split("\n").at(-1),
+              stderr.trim().split("\n").at(-1),
+            ]
+              .filter(Boolean)
+              .join(" | ")
+              .slice(0, 240);
             reject(new Error(`claude exited with code ${code}${detail ? `: ${detail}` : ""}`));
           }
         });
