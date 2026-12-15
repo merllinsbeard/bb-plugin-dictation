@@ -1,8 +1,37 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import plugin from "../server.js";
 
-afterEach(() => vi.unstubAllGlobals());
+let codexDir = "";
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  if (codexDir) {
+    await rm(codexDir, { recursive: true, force: true });
+    codexDir = "";
+  }
+});
+
+async function stubCodexAuth(): Promise<void> {
+  const base = join(process.cwd(), "node_modules", ".cache");
+  await mkdir(base, { recursive: true });
+  codexDir = await mkdtemp(join(base, "verbatim-codex-"));
+  const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString("base64url");
+  await writeFile(
+    join(codexDir, "auth.json"),
+    JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: { access_token: `${header}.${payload}.sig`, account_id: "acct_verbatim" },
+    }),
+  );
+  vi.stubEnv("CODEX_HOME", codexDir);
+}
 
 function tone(): File {
   const samples = 8000;
@@ -24,11 +53,15 @@ function tone(): File {
 }
 
 async function dictate(hint: string | null) {
+  await stubCodexAuth();
   const requests: Array<{ url: string; body: unknown }> = [];
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
     requests.push({ url: String(url), body: init?.body });
     if (String(url).endsWith("/audio/transcriptions")) return Response.json({ text: "ну короче это черновик" });
-    return Response.json({ choices: [{ message: { content: "Ну, короче, это черновик." } }] });
+    return new Response(
+      'data: {"type":"response.output_text.delta","delta":"Ну, короче, это черновик."}\n\ndata: [DONE]\n',
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    );
   });
   const { bb, harness } = createFakePluginHost({ pluginId: "dictation", experimental_hostEntry: false });
   plugin(bb);
@@ -37,7 +70,7 @@ async function dictate(hint: string | null) {
   const text = await openrouter?.transcribe?.(tone(), { signal: new AbortController().signal, hint });
   await harness.dispose();
   const audio = requests.find(({ url }) => url.endsWith("/audio/transcriptions"))?.body as FormData;
-  return { text, prompt: audio.get("prompt"), edited: requests.some(({ url }) => url.endsWith("/chat/completions")) };
+  return { text, prompt: audio.get("prompt"), edited: requests.some(({ url }) => url.endsWith("/codex/responses")) };
 }
 
 it("edits an ordinary dictation", async () => {

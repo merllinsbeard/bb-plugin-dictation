@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { join } from "node:path";
 import {
   claudeBackend,
+  codexBackend,
   createEditor,
   type EditBackend,
   openRouterBackend,
@@ -41,6 +42,7 @@ const body = (call: unknown[]) =>
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   log.warn.mockClear();
 });
 
@@ -255,5 +257,93 @@ describe("Claude Code backend with a stand-in claude executable", () => {
     await expect(
       claudeBackend("/nonexistent/claude").edit("S", "x", new AbortController().signal),
     ).rejects.toThrow("Claude Code is not installed");
+  });
+});
+
+describe("Codex Responses API editing backend", () => {
+  let directory: string;
+  afterEach(async () => {
+    if (directory) await rm(directory, { recursive: true, force: true });
+  });
+
+  async function writeCodexAuth(): Promise<void> {
+    const base = join(process.cwd(), "node_modules", ".cache");
+    await mkdir(base, { recursive: true });
+    directory = await mkdtemp(join(base, "codex-home-"));
+    const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url");
+    const payload = Buffer.from(
+      JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString("base64url");
+    await writeFile(
+      join(directory, "auth.json"),
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        tokens: {
+          access_token: `${header}.${payload}.sig`,
+          account_id: "acct_test_123",
+        },
+      }),
+    );
+    vi.stubEnv("CODEX_HOME", directory);
+  }
+
+  it("streams edited text from Codex Responses API using ~/.codex/auth.json", async () => {
+    await writeCodexAuth();
+    const sse = [
+      'data: {"type":"response.output_text.delta","delta":"Спроси у "}',
+      'data: {"type":"response.output_text.delta","delta":"Hermes."}',
+      "data: [DONE]",
+      "",
+    ].join("\n");
+    const fetchStub = vi.fn<typeof fetch>(
+      async () => new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    );
+    vi.stubGlobal("fetch", fetchStub);
+    const edit = createEditor(config, [codexBackend()], log);
+    expect(
+      await edit("спроси у гермеса", {
+        signal: new AbortController().signal,
+        deadline: later(),
+      }),
+    ).toEqual({ text: "Спроси у Hermes.", model: "codex/gpt-6.1-terra" });
+
+    const [url, init] = fetchStub.mock.calls[0];
+    expect(url).toBe("https://chatgpt.com/backend-api/codex/responses");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("chatgpt-account-id")).toBe("acct_test_123");
+    expect(headers.get("authorization")).toContain("Bearer ");
+    const sent = JSON.parse(init?.body as string);
+    expect(sent.model).toBe("gpt-6.1-terra");
+    expect(sent.instructions).toContain("Lexicon:\nHermes: гермес");
+    expect(sent.input).toEqual([{ role: "user", content: "<transcript>\nспроси у гермеса\n</transcript>" }]);
+    expect(sent.stream).toBe(true);
+    expect(sent.store).toBe(false);
+  });
+
+  it("extracts text from response.completed when no delta events are emitted", async () => {
+    await writeCodexAuth();
+    const sse =
+      'data: {"type":"response.completed","response":{"output":[{"content":[{"text":"<transcript>Спроси у Hermes.</transcript>"}]}]}}\n\n';
+    vi.stubGlobal("fetch", async () => new Response(sse, { status: 200 }));
+    expect(
+      await codexBackend().edit("SYSTEM", "спроси у гермеса", new AbortController().signal),
+    ).toBe("Спроси у Hermes.");
+  });
+
+  it("falls back to the next backend when Codex auth is missing or the API rejects", async () => {
+    vi.stubEnv("CODEX_HOME", "/nonexistent/codex-home");
+    const fallback = vi.fn(async () => "Спроси у Hermes.");
+    const edit = createEditor(
+      config,
+      [codexBackend(), { name: "claude-code/haiku", edit: fallback }],
+      log,
+    );
+    expect(
+      await edit("спроси у гермеса", {
+        signal: new AbortController().signal,
+        deadline: later(),
+      }),
+    ).toEqual({ text: "Спроси у Hermes.", model: "claude-code/haiku" });
+    expect(fallback).toHaveBeenCalledTimes(1);
   });
 });

@@ -7,6 +7,7 @@ import {
 import { FFMPEG_MISSING, findFfmpeg } from "./src/audio.js";
 import {
   claudeBackend,
+  codexBackend,
   createEditor,
   DEFAULT_EDIT_MODEL,
   openRouterBackend,
@@ -67,7 +68,7 @@ export default function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Edit transcripts with a model",
       description:
-        "After transcription, a model fixes terms, punctuation and recognition errors: the OpenRouter editing model when the API key is set, then Claude Haiku through the Claude Code CLI when OpenRouter fails or has no key. If both fail or run out of time, the raw transcript is inserted.",
+        "After transcription, a model fixes terms, punctuation and recognition errors: Codex (gpt-6.1-terra via your ChatGPT subscription), then Claude Haiku through the Claude Code CLI, then the OpenRouter editing model when the API key is set. If all fail or run out of time, the raw transcript is inserted.",
       default: true,
     },
     editModel: {
@@ -145,7 +146,11 @@ export default function plugin(bb: BbPluginApi) {
                 lexicon: current.lexicon,
                 instructions: current.editInstructions,
               },
-              [...(key ? [openRouterBackend(key, model)] : []), claudeBackend()],
+              [
+                codexBackend(),
+                claudeBackend(),
+                ...(key ? [openRouterBackend(key, model)] : []),
+              ],
               bb.log,
             )
           : undefined;
